@@ -7,3 +7,8 @@ libmpv-2.dll
 *.mkv
 *.avi
 *.mov
+*.msi
+*.spec
+build/
+dist/
+image/
