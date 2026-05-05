@@ -6,6 +6,7 @@
 ![PyQt6](https://img.shields.io/badge/Qt-PyQt6-green)
 ![FFmpeg](https://img.shields.io/badge/编码-FFmpeg%20流复制-orange)
 
+![img](./image/2026-05-05_223552.png)
 ## 功能
 
 - 视频播放（mpv 内核，硬件加速解码）

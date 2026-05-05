@@ -6,6 +6,7 @@ Fast, lossless video cutter. Preview, mark segments, export with zero re-encodin
 ![PyQt6](https://img.shields.io/badge/Qt-PyQt6-green)
 ![FFmpeg](https://img.shields.io/badge/encoding-FFmpeg%20stream%20copy-orange)
 
+![img](./image/2026-05-05_223552.png)
 ## Features
 
 - Play video (mpv-backed, hardware-accelerated decoding)
