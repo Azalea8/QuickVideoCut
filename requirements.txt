@@ -1,0 +1,2 @@
+PyQt6>=6.5
+python-mpv>=1.0
