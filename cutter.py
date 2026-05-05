@@ -1,4 +1,16 @@
+import os
 import subprocess
+import sys
+
+
+def _ffmpeg_path() -> str:
+    """Return path to bundled ffmpeg, or fall back to system PATH."""
+    if getattr(sys, "frozen", False):
+        # Running as PyInstaller bundle — ffmpeg is next to the exe
+        bundled = os.path.join(os.path.dirname(sys.executable), "ffmpeg.exe")
+        if os.path.exists(bundled):
+            return bundled
+    return "ffmpeg"  # system PATH fallback
 
 
 def cut_video(input_path: str, start_sec: float, duration_sec: float,
@@ -8,7 +20,7 @@ def cut_video(input_path: str, start_sec: float, duration_sec: float,
     Returns (success, message).
     """
     cmd = [
-        "ffmpeg",
+        _ffmpeg_path(),
         "-ss", str(start_sec),
         "-i", input_path,
         "-t", str(duration_sec),
@@ -26,8 +38,7 @@ def cut_video(input_path: str, start_sec: float, duration_sec: float,
         if result.returncode == 0:
             return True, f"OK: {output_path}"
         else:
-            # FFmpeg writes info to stderr, errors are obvious
             last_line = result.stderr.strip().split("\n")[-1] if result.stderr.strip() else "unknown error"
             return False, f"FFmpeg error: {last_line}"
     except FileNotFoundError:
-        return False, "FFmpeg not found in PATH. Install FFmpeg or add it to your system PATH."
+        return False, "FFmpeg not found. Please install FFmpeg or add it to PATH."
