@@ -4,9 +4,11 @@ from PyQt6.QtCore import QObject, QTimer, pyqtSignal
 from PyQt6.QtWidgets import QWidget
 
 import mpv
+from logger import get as _log
 
 
 class VideoPlayer(QObject):
+    _log = _log("mpv")
     position_changed = pyqtSignal(float)  # seconds
     duration_changed = pyqtSignal(float)  # seconds
     loaded = pyqtSignal()                 # media ready to play
@@ -39,14 +41,12 @@ class VideoPlayer(QObject):
 
         @self._player.event_callback('file-loaded')
         def _on_file_loaded(event):
+            self._log.debug("file loaded")
             self.loaded.emit()
 
-        # mpv event callback needs a thread, python-mpv handles this
-        # internally via a separate event thread.
-
     def _on_mpv_log(self, loglevel, component, message):
-        # Silence "Unknown cover type" etc.
-        pass
+        if loglevel in ("error", "fatal"):
+            self._log.error("mpv [%s] %s", component or "core", message.strip())
 
     def _poll(self):
         try:
@@ -65,6 +65,7 @@ class VideoPlayer(QObject):
     # --- public API ---
 
     def load(self, path: str):
+        self._log.debug("load: %s", path)
         self._player.play(os.path.normpath(path))
 
     def play(self):

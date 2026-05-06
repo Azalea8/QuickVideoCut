@@ -2,6 +2,10 @@ import os
 import subprocess
 import sys
 
+from logger import get as _log
+
+_log = _log("ffmpeg")
+
 
 def _ffmpeg_path() -> str:
     """Return path to bundled ffmpeg, or fall back to system PATH."""
@@ -30,6 +34,7 @@ def cut_video(input_path: str, start_sec: float, duration_sec: float,
         output_path,
     ]
     try:
+        _log.debug("cut: %s [%.1fs → %.1fs]", os.path.basename(input_path), start_sec, start_sec + duration_sec)
         result = subprocess.run(
             cmd,
             capture_output=True,
@@ -40,6 +45,8 @@ def cut_video(input_path: str, start_sec: float, duration_sec: float,
             return True, f"OK: {output_path}"
         else:
             last_line = result.stderr.strip().split("\n")[-1] if result.stderr.strip() else "unknown error"
+            _log.error("ffmpeg failed: %s", last_line)
             return False, f"FFmpeg error: {last_line}"
     except FileNotFoundError:
+        _log.error("ffmpeg not found")
         return False, "FFmpeg not found. Please install FFmpeg or add it to PATH."

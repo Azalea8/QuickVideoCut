@@ -1,9 +1,8 @@
 from dataclasses import dataclass, field
 import os
-import subprocess
 
-from PyQt6.QtCore import Qt, pyqtSignal, QTimer
-from PyQt6.QtGui import QColor, QPainter, QPixmap
+from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtGui import QColor, QPainter
 from PyQt6.QtWidgets import (
     QFileDialog,
     QHBoxLayout,
@@ -24,8 +23,9 @@ from PyQt6.QtWidgets import (
 
 from PyQt6.QtWidgets import QSplitterHandle  # noqa: E402
 
-from cutter import _ffmpeg_path, cut_video
+from cutter import cut_video
 from video_player import VideoPlayer
+from logger import get as _log
 
 
 # ---------------------------------------------------------------------------
@@ -40,43 +40,6 @@ class VideoData:
     segments: list[tuple[float, float]] = field(default_factory=list)
     mark_in_time: float | None = None
     mark_out_time: float | None = None
-
-
-# ---------------------------------------------------------------------------
-# Thumbnail extraction (FFmpeg)
-# ---------------------------------------------------------------------------
-
-
-def _extract_thumbnail(file_path: str, width: int = 128, height: int = 72) -> QPixmap | None:
-    """Extract one frame at ~2s into *file_path*, returned as a QPixmap."""
-    try:
-        result = subprocess.run(
-            [
-                _ffmpeg_path(),
-                "-ss", "2",
-                "-i", file_path,
-                "-vframes", "1",
-                "-f", "image2pipe",
-                "-vcodec", "png",
-                "-loglevel", "error",
-                "-",
-            ],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            timeout=15,
-        )
-        if result.returncode == 0 and result.stdout:
-            pixmap = QPixmap()
-            pixmap.loadFromData(result.stdout)
-            if not pixmap.isNull():
-                return pixmap.scaled(
-                    width, height,
-                    Qt.AspectRatioMode.KeepAspectRatio,
-                    Qt.TransformationMode.SmoothTransformation,
-                )
-    except Exception:
-        pass
-    return None
 
 
 # ---------------------------------------------------------------------------
@@ -109,18 +72,6 @@ class VideoListItem(QWidget):
         self._cut_bar.setStyleSheet("background: transparent; border-radius: 2px;")
         layout.addWidget(self._cut_bar)
 
-        # --- thumbnail placeholder ---
-        ext = os.path.splitext(file_path)[1].lstrip(".").upper()[:4]
-        self._thumb = QLabel()
-        self._thumb.setFixedSize(64, 36)
-        self._thumb.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._thumb.setStyleSheet(
-            "background: #1a1b26; border-radius: 3px; color: #7c3aed; "
-            "font-size: 10px; font-weight: 700;"
-        )
-        self._thumb.setText(ext)
-        layout.addWidget(self._thumb)
-
         # --- text column ---
         text_col = QVBoxLayout()
         text_col.setSpacing(2)
@@ -131,7 +82,7 @@ class VideoListItem(QWidget):
         self._name_label.setStyleSheet("color: #c0caf5; font-weight: 600; background: transparent;")
         self._name_label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         fm = self._name_label.fontMetrics()
-        self._name_label.setText(fm.elidedText(basename, Qt.TextElideMode.ElideMiddle, 125))
+        self._name_label.setText(fm.elidedText(basename, Qt.TextElideMode.ElideMiddle, 180))
         text_col.addWidget(self._name_label)
 
         self._status_label = QLabel("No cuts")
@@ -142,9 +93,6 @@ class VideoListItem(QWidget):
 
     def file_path(self) -> str:
         return self._file_path
-
-    def set_thumbnail(self, pixmap: QPixmap):
-        self._thumb.setPixmap(pixmap)
 
     def set_name_elided(self, avail_width: int):
         fm = self._name_label.fontMetrics()
@@ -273,20 +221,11 @@ class VideoListPanel(QWidget):
         """Re-elide every item's filename to fit current sidebar width."""
         if not self._items:
             return
-        # available text width ≈ item width − thumb(64) − cut_bar(3)
-        # − spacing(8+8) − container margins(4+4)
+        # available text width ≈ item width − cut_bar(4) − margins(8)
         item_w = self._items[0].width()
-        avail = max(item_w - 91, 30)
+        avail = max(item_w - 27, 30)
         for item in self._items:
             item.set_name_elided(avail)
-
-    def _load_thumbnail(self, index: int, file_path: str):
-        """Extract thumbnail in background and set it on the item widget."""
-        if index < 0 or index >= len(self._items):
-            return
-        pixmap = _extract_thumbnail(file_path, 128, 72)
-        if pixmap and index < len(self._items):
-            self._items[index].set_thumbnail(pixmap)
 
     def add_button(self) -> QPushButton:
         return self._btn_add
@@ -305,9 +244,6 @@ class VideoListPanel(QWidget):
         self._list.setItemWidget(list_item, item_widget)
 
         self._items.append(item_widget)
-
-        # Schedule thumbnail extraction (non-blocking)
-        QTimer.singleShot(80, lambda: self._load_thumbnail(idx, file_path))
 
         # Auto-select first video
         if len(self._items) == 1:
@@ -401,12 +337,14 @@ class GripSplitter(QSplitter):
 
 
 class SeekSlider(QSlider):
-    """Slider with click-to-seek + segment region overlay."""
+    """Slider with click-to-seek + segment region overlay + mark-in line."""
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self._segments: list[tuple[float, float]] = []  # (start, end) in seconds
+        self._segments: list[tuple[float, float]] = []
         self._selected_index = -1
+        self._mark_in_pos: float | None = None
+        self._mark_out_pos: float | None = None
 
     def set_segments(self, segments: list[tuple[float, float]], selected: int = -1):
         self._segments = segments
@@ -415,6 +353,14 @@ class SeekSlider(QSlider):
 
     def set_selected(self, index: int):
         self._selected_index = index
+        self.update()
+
+    def set_mark_in_line(self, pos: float | None):
+        self._mark_in_pos = pos
+        self.update()
+
+    def set_mark_out_line(self, pos: float | None):
+        self._mark_out_pos = pos
         self.update()
 
     def mousePressEvent(self, event):
@@ -427,7 +373,7 @@ class SeekSlider(QSlider):
 
     def paintEvent(self, event):
         super().paintEvent(event)
-        if not self._segments or self.maximum() <= 0:
+        if self.maximum() <= 0:
             return
 
         opt = QStyleOptionSlider()
@@ -446,6 +392,7 @@ class SeekSlider(QSlider):
         region_y = groove_y - 5
         region_h = groove_h + 10
 
+        # Draw segment rectangles
         for i, (start, end) in enumerate(self._segments):
             x1 = groove_x + int(start / total * groove_w)
             x2 = groove_x + int(end / total * groove_w)
@@ -453,8 +400,8 @@ class SeekSlider(QSlider):
                 x2 = x1 + 2
 
             if i == self._selected_index:
-                fill = QColor(194, 65, 12, 180)    # #c2410c
-                border = QColor(234, 146, 90, 220) # #ea925a
+                fill = QColor(194, 65, 12, 180)
+                border = QColor(234, 146, 90, 220)
             else:
                 fill = QColor(194, 65, 12, 70)
                 border = QColor(194, 65, 12, 100)
@@ -462,6 +409,20 @@ class SeekSlider(QSlider):
             painter.fillRect(x1, region_y, x2 - x1, region_h, fill)
             painter.setPen(border)
             painter.drawRect(x1, region_y, x2 - x1, region_h)
+
+        # Draw mark-in line (orange, before segment is formed)
+        if self._mark_in_pos is not None and self._mark_in_pos >= 0:
+            x = groove_x + int(self._mark_in_pos / total * groove_w)
+            painter.setPen(QColor(234, 146, 90, 220))
+            painter.drawLine(x, region_y, x, region_y + region_h)
+            painter.drawLine(x + 1, region_y, x + 1, region_y + region_h)
+
+        # Draw mark-out line (purple, only when no mark-in to pair with)
+        if self._mark_out_pos is not None and self._mark_out_pos >= 0:
+            x = groove_x + int(self._mark_out_pos / total * groove_w)
+            painter.setPen(QColor(124, 58, 237, 220))
+            painter.drawLine(x, region_y, x, region_y + region_h)
+            painter.drawLine(x + 1, region_y, x + 1, region_y + region_h)
 
         painter.end()
 
@@ -544,6 +505,26 @@ QPushButton#btn_export:hover {
 QPushButton#btn_export:disabled {
     background-color: #3b3d54;
     color: #565f89;
+}
+
+/* ---- mark buttons ---- */
+QPushButton#btn_mark_in {
+    background-color: #c2410c;
+    color: #ffffff;
+    border: none;
+    font-weight: 600;
+}
+QPushButton#btn_mark_in:hover {
+    background-color: #ea925a;
+}
+QPushButton#btn_mark_out {
+    background-color: #7c3aed;
+    color: #ffffff;
+    border: none;
+    font-weight: 600;
+}
+QPushButton#btn_mark_out:hover {
+    background-color: #9461f7;
 }
 
 /* ---- list widget ---- */
@@ -736,19 +717,24 @@ class MainWindow(QMainWindow):
         ctrl_row.addSpacing(12)
 
         self._btn_mark_in = QPushButton("Mark In")
+        self._btn_mark_in.setObjectName("btn_mark_in")
         ctrl_row.addWidget(self._btn_mark_in)
 
         self._btn_mark_out = QPushButton("Mark Out")
+        self._btn_mark_out.setObjectName("btn_mark_out")
         ctrl_row.addWidget(self._btn_mark_out)
-
-        self._btn_add_seg = QPushButton("Add Segment")
-        self._btn_add_seg.setEnabled(False)
-        ctrl_row.addWidget(self._btn_add_seg)
 
         ctrl_row.addSpacing(24)
 
         self._mark_label = QLabel("In: --:--    Out: --:--")
         ctrl_row.addWidget(self._mark_label)
+
+        ctrl_row.addStretch()
+
+        self._btn_settings = QPushButton("Settings")
+        self._btn_settings.setToolTip("Settings")
+        self._btn_settings.clicked.connect(self._on_settings)
+        ctrl_row.addWidget(self._btn_settings)
 
         panel_a_layout.addLayout(ctrl_row)
         right_splitter.addWidget(panel_a)
@@ -808,7 +794,6 @@ class MainWindow(QMainWindow):
         self._btn_play_pause.clicked.connect(self._on_play_pause)
         self._btn_mark_in.clicked.connect(self._on_mark_in)
         self._btn_mark_out.clicked.connect(self._on_mark_out)
-        self._btn_add_seg.clicked.connect(self._on_add_segment)
         self._btn_remove_seg.clicked.connect(self._on_remove_segment)
         self._btn_export.clicked.connect(self._on_export)
         self._seg_list.currentRowChanged.connect(self._on_segment_selected)
@@ -842,6 +827,7 @@ class MainWindow(QMainWindow):
             self._switch_to_video(0)
 
         n = len(paths)
+        _log("ui").info("added %d video(s), %d total", n, self._video_panel.count())
         self._status.showMessage(
             f"Added {n} video{'s' if n > 1 else ''}, {self._video_panel.count()} total"
         )
@@ -874,6 +860,7 @@ class MainWindow(QMainWindow):
             new_idx = min(index, len(self._videos) - 1)
             self._switch_to_video(new_idx)
 
+        _log("ui").info("removed video: %s", os.path.basename(removed_path))
         self._status.showMessage(f"Removed: {os.path.basename(removed_path)}")
         self._update_export_button()
 
@@ -888,8 +875,11 @@ class MainWindow(QMainWindow):
         vd = self._videos[index]
 
         # Restore UI for this video
+        self._slider.set_mark_in_line(vd.mark_in_time)
+        self._slider.set_mark_out_line(vd.mark_out_time)
         self._update_mark_label()
         self._update_segment_list()
+        _log("ui").debug("switch to video %d/%d: %s", index + 1, len(self._videos), vd.file_path)
         self._player.load(vd.file_path)  # auto-plays; _on_loaded sets button
         self._status.showMessage(f"[{index + 1}/{len(self._videos)}]  {vd.file_path}")
 
@@ -897,10 +887,11 @@ class MainWindow(QMainWindow):
         """Reset UI elements when no video is loaded."""
         self._seg_list.clear()
         self._mark_label.setText("In: --:--    Out: --:--")
-        self._btn_add_seg.setEnabled(False)
         self._time_label.setText("00:00 / 00:00")
         self._slider.setRange(0, 0)
         self._slider.set_segments([])
+        self._slider.set_mark_in_line(None)
+        self._slider.set_mark_out_line(None)
         self._update_export_button()
 
     # ------------------------------------------------------------------
@@ -984,6 +975,28 @@ class MainWindow(QMainWindow):
     def _on_player_error(self, message: str):
         self._status.showMessage(f"Error: {message}")
 
+    def _on_settings(self):
+        from PyQt6.QtWidgets import QMenu
+
+        import logger
+        menu = QMenu(self)
+
+        log_menu = menu.addMenu("Log Level")
+        current = logger.current_level()
+        for lv in logger.levels():
+            action = log_menu.addAction(lv)
+            action.setCheckable(True)
+            if lv == current:
+                action.setChecked(True)
+            action.triggered.connect(lambda checked, l=lv: self._set_log_level(l))
+
+        menu.exec(self._btn_settings.mapToGlobal(
+            self._btn_settings.rect().bottomLeft()))
+
+    def _set_log_level(self, level: str):
+        import logger
+        logger.set_level(level)
+
     # ------------------------------------------------------------------
     # Mark & cut
     # ------------------------------------------------------------------
@@ -994,45 +1007,47 @@ class MainWindow(QMainWindow):
         pos = self._player.position()
         if pos is not None:
             self._mark_in_time = pos
+            self._mark_out_time = None  # clear stale out
+            self._slider.set_mark_in_line(pos)
+            self._slider.set_mark_out_line(None)
             self._update_mark_label()
 
     def _on_mark_out(self):
         if self._current_video is None:
             return
         pos = self._player.position()
-        if pos is not None:
-            self._mark_out_time = pos
+        if pos is None:
+            return
+
+        self._mark_out_time = pos
+        self._update_mark_label()
+
+        _log("ui").debug("mark out at %.1fs", pos)
+        if self._mark_in_time is not None and pos > self._mark_in_time:
+            # Pair exists → auto-form segment
+            _log("ui").info("segment formed: %.1fs → %.1fs", self._mark_in_time, pos)
+            self._segments.append((self._mark_in_time, pos))
+            self._mark_in_time = None
+            self._mark_out_time = None
+            self._slider.set_mark_in_line(None)
             self._update_mark_label()
-            self._btn_add_seg.setEnabled(
-                self._mark_in_time is not None
-                and self._mark_out_time is not None
-                and self._mark_out_time > self._mark_in_time
-            )
+            self._update_segment_list()
+        else:
+            # No valid mark-in yet → show purple mark-out line
+            self._slider.set_mark_out_line(pos)
 
     def _update_mark_label(self):
         inp = _fmt_time(self._mark_in_time) if self._mark_in_time is not None else "--:--"
         out = _fmt_time(self._mark_out_time) if self._mark_out_time is not None else "--:--"
         self._mark_label.setText(f"In: {inp}    Out: {out}")
 
-    def _on_add_segment(self):
-        if self._current_video is None:
-            return
-        if self._mark_in_time is None or self._mark_out_time is None:
-            return
-        if self._mark_out_time <= self._mark_in_time:
-            return
-        self._segments.append((self._mark_in_time, self._mark_out_time))
-        self._mark_in_time = None
-        self._mark_out_time = None
-        self._update_mark_label()
-        self._btn_add_seg.setEnabled(False)
-        self._update_segment_list()
-
     def _on_remove_segment(self):
         if self._current_video is None:
             return
         row = self._seg_list.currentRow()
         if 0 <= row < len(self._segments):
+            seg = self._segments[row]
+            _log("ui").info("removed segment: %.1fs → %.1fs", seg[0], seg[1])
             del self._segments[row]
             self._update_segment_list()
 
@@ -1091,8 +1106,9 @@ class MainWindow(QMainWindow):
 
         self._btn_export.setEnabled(False)
         total_vids = len(to_export)
-        total_segs = sum(len(v.segments) for v, _ in to_export)
+        total_segs = sum(len(v.segments) for v in to_export)
         done_segs = 0
+        _log("ui").info("export started: %d video(s), %d segment(s)", total_vids, total_segs)
 
         for vid_idx, vd in enumerate(to_export, 1):
             base = os.path.splitext(os.path.basename(vd.file_path))[0]
@@ -1114,6 +1130,7 @@ class MainWindow(QMainWindow):
                     return
                 done_segs += 1
 
+        _log("ui").info("export done: %d segment(s)", done_segs)
         self._status.showMessage(
             f"Done: {done_segs} segment(s) from {total_vids} video(s) exported"
         )

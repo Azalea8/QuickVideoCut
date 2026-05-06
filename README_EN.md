@@ -11,13 +11,14 @@ Fast, lossless video cutter. Preview, mark segments, export with zero re-encodin
 
 - **Multi-video batch processing**: import multiple videos at once, managed in a left sidebar
 - Video playback (mpv-backed, hardware-accelerated decoding, auto-play on selection)
-- Mark In / Mark Out to define segments per video
+- Mark In (orange) / Mark Out (purple) — segments form instantly, with matching colored lines on seek bar
 - Each video manages its own segments independently; cut videos are highlighted
 - One-click batch export: all videos with segments are exported, each to its own subfolder
 - FFmpeg stream copy (`-c copy`), lossless and extremely fast
-- FFmpeg-powered video thumbnail extraction
 - Speed control (0.5x – 2x)
 - Resizable/collapsible sidebar
+- Built-in logger (5 levels, writes to file)
+- Settings menu for log level
 - Keyboard shortcuts: ← → seek ±10s, Space play/pause
 
 ## Requirements
@@ -48,10 +49,12 @@ venv\Scripts\python main.py
 
 1. **+ Add / Add Video** — import one or more videos; the first starts playing automatically
 2. Click a video in the left sidebar to switch; each video has its own segments
-3. **Mark In** / **Mark Out** — mark the current position as start or end
-4. **Add Segment** — save the In/Out pair to the current video's segment list
+3. **Mark In** (orange) — mark start point; orange line appears on seek bar
+4. **Mark Out** (purple) — mark end point; segment forms automatically
 5. Repeat for different videos
-6. **Export All** — choose a root output folder; each cut video is exported to its own subfolder `{output_dir}/{video_name}/`
+6. **Remove** — delete selected segment
+7. **Export All** — choose a root output folder; each cut video is exported to its own subfolder
+8. **Settings** — adjust log level
 
 Export uses FFmpeg stream copy (`-c copy`), so it's fast and lossless.
 - The left sidebar is resizable and collapsible; cut videos are highlighted (purple left bar + tinted background)
@@ -76,6 +79,7 @@ QuickVideoCut/
 ├── main_window.py       # UI layout and interaction logic (multi-video)
 ├── video_player.py      # mpv player wrapper
 ├── cutter.py            # FFmpeg subprocess wrapper
+├── logger.py            # Logger (5 levels, file output)
 ├── QuickVideoCut.spec   # PyInstaller packaging config
 ├── requirements.txt     # Python dependencies
 ├── libmpv-2.dll         # mpv runtime (not in repo, download separately)

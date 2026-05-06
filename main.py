@@ -10,6 +10,10 @@ from main_window import MainWindow        # noqa: E402
 
 
 def main():
+    from logger import get as _log
+    log = _log("app")
+    log.info("=== QuickVideoCut starting ===")
+
     app = QApplication(sys.argv)
     app.setApplicationName("QuickVideoCut")
     window = MainWindow()
