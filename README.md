@@ -9,11 +9,15 @@
 ![img](./image/2026-05-05_223552.png)
 ## 功能
 
-- 视频播放（mpv 内核，硬件加速解码）
+- **多视频批量处理**：一次性导入多条视频，左侧边栏管理
+- 视频播放（mpv 内核，硬件加速解码、选中自动播放）
 - Mark In / Mark Out 标记片段起止点
-- 支持多片段批量标记
-- 一键无损导出：`ffmpeg -c copy`，不重新编码，速度极快
+- 每条视频独立管理多片段，剪切过的视频高亮标记
+- 一键批量导出：所有已剪切视频统一导出，每条视频输出到独立子文件夹
+- FFmpeg 流复制（`-c copy`），无损不重新编码，速度极快
+- FFmpeg 提取视频缩略图
 - 播放速度调节（0.5x – 2x）
+- 可拖拽收放的侧边栏
 - 键盘快捷键：← → 快进快退 10 秒，空格播放/暂停
 
 ## 环境要求
@@ -42,13 +46,15 @@ venv\Scripts\python main.py
 
 ## 使用方法
 
-1. **Open** — 打开视频文件，自动开始播放
-2. **Mark In** / **Mark Out** — 在当前播放位置标记起始/结束点
-3. **Add Segment** — 将当前 In/Out 配对加入片段列表
-4. 重复以上操作标记更多片段
-5. **Export All** — 选择输出目录，一键导出所有片段为 `原文件名_seg1.mp4`、`_seg2.mp4` ...
+1. **+ Add / Add Video** — 导入一条或多条视频，第一条自动播放
+2. 点击左侧列表切换视频，每条视频独立管理片段
+3. **Mark In** / **Mark Out** — 在当前播放位置标记起始/结束点
+4. **Add Segment** — 将当前 In/Out 配对加入片段列表
+5. 重复以上操作为不同视频标记更多片段
+6. **Export All** — 选择输出根目录，每个已剪切视频导出到独立子文件夹 `{输出目录}/{视频名}/`
 
 导出使用 FFmpeg 流复制（`-c copy`），速度快且完全无损。
+- 左侧边栏可拖拽收放，剪切过的视频会高亮显示（紫色左边栏 + 微紫背景）
 
 ### 键盘快捷键
 
@@ -67,9 +73,10 @@ venv\Scripts\python main.py
 ```
 QuickVideoCut/
 ├── main.py              # 入口
-├── main_window.py       # UI 布局与交互逻辑
+├── main_window.py       # UI 布局与交互逻辑（多视频管理）
 ├── video_player.py      # mpv 播放器封装
 ├── cutter.py            # FFmpeg 调用封装
+├── QuickVideoCut.spec   # PyInstaller 打包配置
 ├── requirements.txt     # Python 依赖
 ├── libmpv-2.dll         # mpv 运行时（需自行下载，不入仓库）
 └── README.md

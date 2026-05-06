@@ -34,6 +34,7 @@ def cut_video(input_path: str, start_sec: float, duration_sec: float,
             cmd,
             capture_output=True,
             text=True,
+            errors="replace",
         )
         if result.returncode == 0:
             return True, f"OK: {output_path}"

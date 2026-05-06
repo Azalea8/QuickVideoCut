@@ -9,11 +9,15 @@ Fast, lossless video cutter. Preview, mark segments, export with zero re-encodin
 ![img](./image/2026-05-05_223552.png)
 ## Features
 
-- Play video (mpv-backed, hardware-accelerated decoding)
-- Mark In / Mark Out to define segments
-- Multiple segments in one session
-- Export all segments at once via `ffmpeg -c copy` (lossless, no re-encode)
+- **Multi-video batch processing**: import multiple videos at once, managed in a left sidebar
+- Video playback (mpv-backed, hardware-accelerated decoding, auto-play on selection)
+- Mark In / Mark Out to define segments per video
+- Each video manages its own segments independently; cut videos are highlighted
+- One-click batch export: all videos with segments are exported, each to its own subfolder
+- FFmpeg stream copy (`-c copy`), lossless and extremely fast
+- FFmpeg-powered video thumbnail extraction
 - Speed control (0.5x – 2x)
+- Resizable/collapsible sidebar
 - Keyboard shortcuts: ← → seek ±10s, Space play/pause
 
 ## Requirements
@@ -42,13 +46,15 @@ venv\Scripts\python main.py
 
 ## Usage
 
-1. **Open File** — select a video, starts playing immediately
-2. **Mark In** / **Mark Out** — mark the current position as start or end
-3. **Add Segment** — save the In/Out pair to the segment list
-4. Repeat for more segments
-5. **Export All** — choose output folder, all segments exported as `*_seg1.mp4`, `*_seg2.mp4`, ...
+1. **+ Add / Add Video** — import one or more videos; the first starts playing automatically
+2. Click a video in the left sidebar to switch; each video has its own segments
+3. **Mark In** / **Mark Out** — mark the current position as start or end
+4. **Add Segment** — save the In/Out pair to the current video's segment list
+5. Repeat for different videos
+6. **Export All** — choose a root output folder; each cut video is exported to its own subfolder `{output_dir}/{video_name}/`
 
 Export uses FFmpeg stream copy (`-c copy`), so it's fast and lossless.
+- The left sidebar is resizable and collapsible; cut videos are highlighted (purple left bar + tinted background)
 
 ### Keyboard shortcuts
 
@@ -67,9 +73,10 @@ Select playback speed: 0.5x, 0.75x, 1x, 1.25x, 1.5x, 2x.
 ```
 QuickVideoCut/
 ├── main.py              # Entry point
-├── main_window.py       # UI layout and interaction logic
+├── main_window.py       # UI layout and interaction logic (multi-video)
 ├── video_player.py      # mpv player wrapper
 ├── cutter.py            # FFmpeg subprocess wrapper
+├── QuickVideoCut.spec   # PyInstaller packaging config
 ├── requirements.txt     # Python dependencies
 ├── libmpv-2.dll         # mpv runtime (not in repo, download separately)
 └── README.md

@@ -49,15 +49,18 @@ class VideoPlayer(QObject):
         pass
 
     def _poll(self):
-        pos = self._player.time_pos
-        if pos is not None and pos != self._last_position:
-            self._last_position = pos
-            self.position_changed.emit(pos)
+        try:
+            pos = self._player.time_pos
+            if pos is not None and pos != self._last_position:
+                self._last_position = pos
+                self.position_changed.emit(pos)
 
-        dur = self._player.duration
-        if dur is not None and dur != self._duration:
-            self._duration = dur
-            self.duration_changed.emit(dur)
+            dur = self._player.duration
+            if dur is not None and dur != self._duration:
+                self._duration = dur
+                self.duration_changed.emit(dur)
+        except mpv.ShutdownError:
+            self._timer.stop()
 
     # --- public API ---
 
