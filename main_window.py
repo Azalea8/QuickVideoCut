@@ -1,7 +1,6 @@
 from dataclasses import dataclass, field
 import os
 import subprocess
-import sys as _sys
 
 from PyQt6.QtCore import Qt, pyqtSignal, QTimer
 from PyQt6.QtGui import QColor, QPainter, QPixmap
@@ -25,7 +24,7 @@ from PyQt6.QtWidgets import (
 
 from PyQt6.QtWidgets import QSplitterHandle  # noqa: E402
 
-from cutter import cut_video
+from cutter import _ffmpeg_path, cut_video
 from video_player import VideoPlayer
 
 
@@ -48,21 +47,12 @@ class VideoData:
 # ---------------------------------------------------------------------------
 
 
-def _ffmpeg_exe() -> str:
-    """Return path to bundled ffmpeg or system fallback."""
-    if getattr(_sys, "frozen", False):
-        bundled = os.path.join(os.path.dirname(_sys.executable), "ffmpeg.exe")
-        if os.path.exists(bundled):
-            return bundled
-    return "ffmpeg"
-
-
 def _extract_thumbnail(file_path: str, width: int = 128, height: int = 72) -> QPixmap | None:
     """Extract one frame at ~2s into *file_path*, returned as a QPixmap."""
     try:
         result = subprocess.run(
             [
-                _ffmpeg_exe(),
+                _ffmpeg_path(),
                 "-ss", "2",
                 "-i", file_path,
                 "-vframes", "1",
@@ -140,8 +130,6 @@ class VideoListItem(QWidget):
         self._name_label = QLabel(basename)
         self._name_label.setStyleSheet("color: #c0caf5; font-weight: 600; background: transparent;")
         self._name_label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        # Elide long filenames — available width ≈ sidebar (220) − left/right
-        # margins (8) − cut bar (3) − spacing (8) − thumb (64) − spacing (8) ≈ 125 px
         fm = self._name_label.fontMetrics()
         self._name_label.setText(fm.elidedText(basename, Qt.TextElideMode.ElideMiddle, 125))
         text_col.addWidget(self._name_label)
@@ -266,16 +254,10 @@ class VideoListPanel(QWidget):
         layout.addWidget(self._list, stretch=1)
 
         # --- signals ---
-        self._btn_add.clicked.connect(self._on_add)
         self._btn_remove.clicked.connect(self._on_remove)
 
         self._items: list[VideoListItem] = []
         self._selected_index = -1
-
-    def _on_add(self):
-        # Handled externally — just a signal passthrough for now;
-        # MainWindow connects directly.
-        pass
 
     def _on_remove(self):
         if 0 <= self._selected_index < len(self._items):
@@ -332,11 +314,10 @@ class VideoListPanel(QWidget):
             self._select_row(0)
 
     def remove_video(self, index: int):
-        """Remove video at index. Returns True if selection changed."""
+        """Remove video at index."""
         if not (0 <= index < len(self._items)):
-            return False
+            return
 
-        was_selected = (index == self._selected_index)
         self._list.takeItem(index)
         self._items.pop(index)
 
@@ -348,12 +329,11 @@ class VideoListPanel(QWidget):
         if not self._items:
             self._selected_index = -1
             self._btn_remove.setEnabled(False)
-            return was_selected
+            return
 
         # Adjust selection
         new_idx = min(index, len(self._items) - 1)
         self._select_row(new_idx)
-        return was_selected
 
     def update_item_state(self, index: int, has_cuts_count: int):
         if 0 <= index < len(self._items):
@@ -662,11 +642,6 @@ class MainWindow(QMainWindow):
         if 0 <= self._current_video_index < len(self._videos):
             return self._videos[self._current_video_index]
         return None
-
-    @property
-    def _current_file(self) -> str:
-        v = self._current_video
-        return v.file_path if v else ""
 
     @property
     def _segments(self) -> list:
@@ -1101,7 +1076,7 @@ class MainWindow(QMainWindow):
 
     def _on_export(self):
         # Collect all videos that have segments
-        to_export = [(v, i) for i, v in enumerate(self._videos) if v.segments]
+        to_export = [v for v in self._videos if v.segments]
         if not to_export:
             self._status.showMessage("No segments to export")
             return
@@ -1119,7 +1094,7 @@ class MainWindow(QMainWindow):
         total_segs = sum(len(v.segments) for v, _ in to_export)
         done_segs = 0
 
-        for vid_idx, (vd, _) in enumerate(to_export, 1):
+        for vid_idx, vd in enumerate(to_export, 1):
             base = os.path.splitext(os.path.basename(vd.file_path))[0]
             vid_out_dir = os.path.join(out_root, base)
             os.makedirs(vid_out_dir, exist_ok=True)
