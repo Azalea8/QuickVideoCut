@@ -14,7 +14,11 @@ import logging
 import os
 import sys
 
-_LOG_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "QuickVideoCut.log")
+if getattr(sys, "frozen", False):
+    _BASE = os.path.dirname(sys.executable)
+else:
+    _BASE = os.path.dirname(os.path.abspath(__file__))
+_LOG_FILE = os.path.join(_BASE, "QuickVideoCut.log")
 
 # Custom numeric levels — higher = more selective.
 _INFO     = 1
@@ -57,7 +61,7 @@ def _init():
         datefmt="%Y-%m-%d %H:%M:%S",
     )
     if not any(isinstance(h, logging.FileHandler) for h in root.handlers):
-        fh = logging.FileHandler(_LOG_FILE, mode="w", encoding="utf-8", delay=True)
+        fh = logging.FileHandler(_LOG_FILE, mode="w", encoding="utf-8")
         fh.setFormatter(fmt)
         root.addHandler(fh)
     if not any(isinstance(h, logging.StreamHandler) for h in root.handlers):

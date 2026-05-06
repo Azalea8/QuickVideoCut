@@ -1097,7 +1097,7 @@ class MainWindow(QMainWindow):
             return
 
         # Choose output root directory
-        first_dir = os.path.dirname(to_export[0][0].file_path)
+        first_dir = os.path.dirname(to_export[0].file_path)
         out_root = QFileDialog.getExistingDirectory(
             self, "Choose Output Folder", first_dir,
         )
