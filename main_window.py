@@ -805,6 +805,7 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.setWindowTitle("QuickVideoCut")
         self.resize(1120, 650)
+        self.setAcceptDrops(True)
         self.setStyleSheet(_STYLESHEET)
 
         # -- horizontal splitter (sidebar | main) --
@@ -954,6 +955,8 @@ class MainWindow(QMainWindow):
     # Video list management
     # ------------------------------------------------------------------
 
+    _VIDEO_EXTS = {".mp4", ".mkv", ".avi", ".mov", ".wmv", ".flv", ".webm"}
+
     def _on_add_videos(self):
         paths, _ = QFileDialog.getOpenFileNames(
             self,
@@ -961,15 +964,15 @@ class MainWindow(QMainWindow):
             "",
             "Videos (*.mp4 *.mkv *.avi *.mov *.wmv *.flv *.webm);;All Files (*.*)",
         )
-        if not paths:
-            return
+        if paths:
+            self._add_video_paths(paths)
 
+    def _add_video_paths(self, paths: list[str]):
         for path in paths:
             vd = VideoData(file_path=path)
             self._videos.append(vd)
             self._video_panel.add_video(path)
 
-        # Auto-select first video added in this batch
         if self._current_video_index == -1 and self._videos:
             self._switch_to_video(0)
 
@@ -979,6 +982,26 @@ class MainWindow(QMainWindow):
             f"Added {n} video{'s' if n > 1 else ''}, {self._video_panel.count()} total"
         )
         self._update_export_button()
+
+    # --- drag & drop ---
+
+    def dragEnterEvent(self, event):
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+
+    def dropEvent(self, event):
+        paths = []
+        for url in event.mimeData().urls():
+            p = url.toLocalFile()
+            if os.path.isdir(p):
+                for root, _, files in os.walk(p):
+                    for f in files:
+                        if os.path.splitext(f)[1].lower() in self._VIDEO_EXTS:
+                            paths.append(os.path.join(root, f))
+            elif os.path.splitext(p)[1].lower() in self._VIDEO_EXTS:
+                paths.append(p)
+        if paths:
+            self._add_video_paths(paths)
 
     def _on_video_selected(self, index: int):
         if index == self._current_video_index:
