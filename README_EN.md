@@ -59,6 +59,47 @@ venv\Scripts\python main.py
 Export uses FFmpeg stream copy (`-c copy`), so it's fast and lossless.
 - The left sidebar is resizable and collapsible; cut videos are highlighted (purple left bar + tinted background)
 
+## Core Concepts
+
+### Stream Copy — fast and lossless
+
+Video is composed of three frame types: **I-frames** (complete pictures), P-frames and B-frames (difference data only). Decoding must start from an I-frame because P/B-frames depend on previous frames.
+
+Conventional cutters **re-encode** the entire video — slow, and each encode pass degrades quality. QuickVideoCut uses FFmpeg's `-c copy` (stream copy), which copies the raw data stream directly without decode→encode:
+
+| Method | Speed | Quality | Accuracy |
+|--------|-------|---------|----------|
+| Re-encode | Slow (minutes) | Lossy each pass | Frame-accurate |
+| Stream copy | Instant (seconds) | Lossless | Keyframe-aligned |
+
+**Trade-off**: with stream copy, the actual cut start snaps to the **nearest previous I-frame**, typically 2-5 seconds off (depending on the video's GOP size). For fast rough cutting this is perfectly acceptable.
+
+### Frame-accurate preview — `hr_seek`
+
+While export is keyframe-aligned, **preview is frame-accurate**. The mpv player uses `hr_seek=yes`, which silently decodes from the previous keyframe to the target frame on every seek:
+
+```
+You drag to 00:05 →
+  mpv finds previous I-frame at 00:03 →
+    decodes from 00:03, discards frames 00:03-00:05 →
+      displays the exact frame at 00:05
+```
+
+This "covert decoding" is transparent to the user, completes in milliseconds, and makes dragging the seek bar feel instant.
+
+### Hardware-accelerated decoding
+
+mpv is configured with `hwdec=auto`, offloading all video decoding to the GPU (DXVA2/NVDEC/VAAPI). CPU usage is negligible. 4K video scrubbing is smooth with no stutter.
+
+### Millisecond-precision timestamps
+
+All internal times are stored and computed as integer milliseconds. Display format is `MM:SS.mmm`. Mark in/out, segment list, and the seek bar are all synchronized to millisecond precision.
+
+### Single player reuse + zero thumbnail overhead
+
+- Only one mpv player instance — reused across video switches, old video memory freed automatically
+- Sidebar has no thumbnail extraction — zero subprocess overhead, UI stays responsive even with dozens of imported videos
+
 ### Keyboard shortcuts
 
 | Key | Action |

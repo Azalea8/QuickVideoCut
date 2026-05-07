@@ -27,6 +27,7 @@ class VideoPlayer(QObject):
             ytdl='no',
             hwdec='auto',
             hwdec_codecs='all',
+            hr_seek='yes',
             log_handler=self._on_mpv_log,
         )
 

@@ -1,15 +1,19 @@
 from dataclasses import dataclass, field
 import os
+from time import time
 
-from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtCore import Qt, pyqtSignal, QThread
 from PyQt6.QtGui import QColor, QPainter
 from PyQt6.QtWidgets import (
+    QDialog,
     QFileDialog,
     QHBoxLayout,
     QLabel,
     QListWidget,
     QListWidgetItem,
     QMainWindow,
+    QMessageBox,
+    QProgressBar,
     QPushButton,
     QSizePolicy,
     QSlider,
@@ -35,11 +39,11 @@ from logger import get as _log
 
 @dataclass
 class VideoData:
-    """Per-video editing state."""
+    """Per-video editing state.  All times in milliseconds."""
     file_path: str
-    segments: list[tuple[float, float]] = field(default_factory=list)
-    mark_in_time: float | None = None
-    mark_out_time: float | None = None
+    segments: list[tuple[int, int]] = field(default_factory=list)
+    mark_in_time: int | None = None
+    mark_out_time: int | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -341,12 +345,12 @@ class SeekSlider(QSlider):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self._segments: list[tuple[float, float]] = []
+        self._segments: list[tuple[int, int]] = []
         self._selected_index = -1
-        self._mark_in_pos: float | None = None
-        self._mark_out_pos: float | None = None
+        self._mark_in_pos: int | None = None
+        self._mark_out_pos: int | None = None
 
-    def set_segments(self, segments: list[tuple[float, float]], selected: int = -1):
+    def set_segments(self, segments: list[tuple[int, int]], selected: int = -1):
         self._segments = segments
         self._selected_index = selected
         self.update()
@@ -355,11 +359,11 @@ class SeekSlider(QSlider):
         self._selected_index = index
         self.update()
 
-    def set_mark_in_line(self, pos: float | None):
+    def set_mark_in_line(self, pos: int | None):
         self._mark_in_pos = pos
         self.update()
 
-    def set_mark_out_line(self, pos: float | None):
+    def set_mark_out_line(self, pos: int | None):
         self._mark_out_pos = pos
         self.update()
 
@@ -427,16 +431,18 @@ class SeekSlider(QSlider):
         painter.end()
 
 
-def _fmt_time(seconds: float) -> str:
-    """Format seconds to HH:MM:SS or MM:SS."""
-    if seconds < 0:
-        seconds = 0
-    h = int(seconds // 3600)
-    m = int((seconds % 3600) // 60)
-    s = int(seconds % 60)
+def _fmt_time(ms: int) -> str:
+    """Format milliseconds to MM:SS.mmm or HH:MM:SS.mmm."""
+    if ms < 0:
+        ms = 0
+    total_s = ms // 1000
+    millis = ms % 1000
+    h = total_s // 3600
+    m = (total_s % 3600) // 60
+    s = total_s % 60
     if h > 0:
-        return f"{h:02d}:{m:02d}:{s:02d}"
-    return f"{m:02d}:{s:02d}"
+        return f"{h:02d}:{m:02d}:{s:02d}.{millis:03d}"
+    return f"{m:02d}:{s:02d}.{millis:03d}"
 
 
 _STYLESHEET = """
@@ -613,6 +619,146 @@ QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
 """
 
 
+class ExportWorker(QThread):
+    """Run FFmpeg export in background; emit progress so UI stays live."""
+    progress = pyqtSignal(int, int, str)   # done, total, current file basename
+    finished = pyqtSignal(int, list)       # segments exported, list of output paths
+    error = pyqtSignal(str)               # error message
+    cancelled = pyqtSignal()              # user cancelled
+
+    def __init__(self, to_export: list[VideoData], out_root: str):
+        super().__init__()
+        self._to_export = to_export
+        self._out_root = out_root
+        self._cancelled = False
+        self._exported: list[str] = []
+
+    def cancel(self):
+        self._cancelled = True
+
+    def run(self):
+        total_segs = sum(len(v.segments) for v in self._to_export)
+        done = 0
+        for vd in self._to_export:
+            base = os.path.splitext(os.path.basename(vd.file_path))[0]
+            vid_out = os.path.join(self._out_root, base)
+            os.makedirs(vid_out, exist_ok=True)
+
+            for seg_idx, (start, end) in enumerate(vd.segments, 1):
+                if self._cancelled:
+                    self._cleanup()
+                    self.cancelled.emit()
+                    return
+                out_path = os.path.join(vid_out, f"{base}_seg{seg_idx}.mp4")
+                self.progress.emit(done, total_segs, os.path.basename(vd.file_path))
+                success, msg = cut_video(vd.file_path, start / 1000.0,
+                                         (end - start) / 1000.0, out_path)
+                if not success:
+                    self.error.emit(msg)
+                    return
+                self._exported.append(out_path)
+                done += 1
+                self.progress.emit(done, total_segs, os.path.basename(vd.file_path))
+
+        self.finished.emit(done, self._exported)
+
+    def _cleanup(self):
+        for p in self._exported:
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+        # Remove empty subdirs
+        for vd in self._to_export:
+            base = os.path.splitext(os.path.basename(vd.file_path))[0]
+            d = os.path.join(self._out_root, base)
+            try:
+                os.rmdir(d)
+            except OSError:
+                pass
+
+
+class ExportDialog(QDialog):
+    """Modal progress dialog shown during export."""
+
+    def __init__(self, total_segments: int, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Exporting…")
+        self.setFixedSize(420, 160)
+        self.setWindowFlags(
+            self.windowFlags()
+            & ~Qt.WindowType.WindowContextHelpButtonHint
+            & ~Qt.WindowType.WindowCloseButtonHint
+        )
+        self.setModal(True)
+
+        layout = QVBoxLayout(self)
+        layout.setSpacing(10)
+
+        self._label = QLabel(f"Exporting 0 / {total_segments} segments…")
+        layout.addWidget(self._label)
+
+        self._bar = QProgressBar()
+        self._bar.setRange(0, total_segments)
+        layout.addWidget(self._bar)
+
+        self._time_label = QLabel("Elapsed: --:--")
+        layout.addWidget(self._time_label)
+
+        btn_row = QHBoxLayout()
+        btn_row.addStretch()
+        self._btn_cancel = QPushButton("Cancel")
+        self._btn_cancel.clicked.connect(self._on_cancel)
+        btn_row.addWidget(self._btn_cancel)
+        layout.addLayout(btn_row)
+
+        self._start = time()
+        self._worker: ExportWorker | None = None
+        self._confirmed_cancel = False
+
+    def set_worker(self, worker: ExportWorker):
+        self._worker = worker
+
+    def update_progress(self, done: int, total: int, filename: str):
+        self._label.setText(f"[{done}/{total}]  {filename}")
+        self._bar.setValue(done)
+        elapsed = time() - self._start
+        self._time_label.setText(f"Elapsed: {_fmt_time(round(elapsed * 1000))}")
+
+    def _on_cancel(self):
+        if self._confirmed_cancel:
+            return
+        reply = QMessageBox.question(
+            self, "Cancel Export",
+            "Cancel and delete already-exported files?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply == QMessageBox.StandardButton.Yes:
+            self._confirmed_cancel = True
+            self._btn_cancel.setEnabled(False)
+            self._label.setText("Cancelling…")
+            if self._worker:
+                self._worker.cancel()
+
+    @staticmethod
+    def run_export(to_export: list[VideoData], out_root: str,
+                   parent=None) -> tuple[int, str]:
+        """Blocking convenience: show dialog, run worker, return (count, status)."""
+        total_segs = sum(len(v.segments) for v in to_export)
+        dlg = ExportDialog(total_segs, parent)
+        worker = ExportWorker(to_export, out_root)
+        dlg.set_worker(worker)
+        worker.progress.connect(dlg.update_progress)
+        worker.finished.connect(lambda done, _paths: dlg.accept())
+        worker.error.connect(lambda msg: dlg.reject())
+        worker.cancelled.connect(dlg.reject)
+        worker.start()
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            return worker._exported.__len__(), "OK"
+        return 0, "Cancelled"
+
+
 class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
     # Per-video state properties — delegate to current VideoData
@@ -630,23 +776,23 @@ class MainWindow(QMainWindow):
         return v.segments if v else []
 
     @property
-    def _mark_in_time(self) -> float | None:
+    def _mark_in_time(self) -> int | None:
         v = self._current_video
         return v.mark_in_time if v else None
 
     @_mark_in_time.setter
-    def _mark_in_time(self, value: float | None):
+    def _mark_in_time(self, value: int | None):
         v = self._current_video
         if v:
             v.mark_in_time = value
 
     @property
-    def _mark_out_time(self) -> float | None:
+    def _mark_out_time(self) -> int | None:
         v = self._current_video
         return v.mark_out_time if v else None
 
     @_mark_out_time.setter
-    def _mark_out_time(self, value: float | None):
+    def _mark_out_time(self, value: int | None):
         v = self._current_video
         if v:
             v.mark_out_time = value
@@ -694,7 +840,7 @@ class MainWindow(QMainWindow):
 
         self._player = VideoPlayer(self._video_widget)
 
-        self._time_label = QLabel("00:00 / 00:00")
+        self._time_label = QLabel("00:00.000 / 00:00.000")
         self._time_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         panel_a_layout.addWidget(self._time_label)
 
@@ -726,7 +872,7 @@ class MainWindow(QMainWindow):
 
         ctrl_row.addSpacing(24)
 
-        self._mark_label = QLabel("In: --:--    Out: --:--")
+        self._mark_label = QLabel("In: --:--.---    Out: --:--.---")
         ctrl_row.addWidget(self._mark_label)
 
         ctrl_row.addStretch()
@@ -777,6 +923,7 @@ class MainWindow(QMainWindow):
         self._videos: list[VideoData] = []
         self._current_video_index: int = -1
         self._dragging = False
+        self._seg_preview: tuple[int, int] | None = None  # active segment preview range (ms)
 
         # --- player signals ---
         self._player.position_changed.connect(self._on_position_changed)
@@ -872,7 +1019,12 @@ class MainWindow(QMainWindow):
             return
 
         self._current_video_index = index
+        self._seg_preview = None
         vd = self._videos[index]
+
+        # Button synced before load (load auto-plays)
+        self._btn_play_pause.setChecked(True)
+        self._btn_play_pause.setText("Pause")
 
         # Restore UI for this video
         self._slider.set_mark_in_line(vd.mark_in_time)
@@ -885,9 +1037,10 @@ class MainWindow(QMainWindow):
 
     def _clear_ui(self):
         """Reset UI elements when no video is loaded."""
+        self._seg_preview = None
         self._seg_list.clear()
-        self._mark_label.setText("In: --:--    Out: --:--")
-        self._time_label.setText("00:00 / 00:00")
+        self._mark_label.setText("In: --:--.---    Out: --:--.---")
+        self._time_label.setText("00:00.000 / 00:00.000")
         self._slider.setRange(0, 0)
         self._slider.set_segments([])
         self._slider.set_mark_in_line(None)
@@ -907,6 +1060,7 @@ class MainWindow(QMainWindow):
         else:
             self._btn_play_pause.setText("Play")
             self._player.pause()
+            self._seg_preview = None  # manual pause exits preview
 
     def _on_loaded(self):
         self._btn_play_pause.setChecked(True)
@@ -933,11 +1087,11 @@ class MainWindow(QMainWindow):
         if obj is self._video_widget and event.type() == QEvent.Type.KeyPress:
             if event.key() == Qt.Key.Key_Left:
                 pos = self._player.position()
-                self._player.seek(max(0, pos - 10))
+                self._player.seek(max(0.0, pos - 10.0))
                 return True
             elif event.key() == Qt.Key.Key_Right:
                 pos = self._player.position()
-                self._player.seek(pos + 10)
+                self._player.seek(pos + 10.0)
                 return True
             elif event.key() == Qt.Key.Key_Space:
                 self._btn_play_pause.click()
@@ -945,32 +1099,47 @@ class MainWindow(QMainWindow):
         return super().eventFilter(obj, event)
 
     def _on_position_changed(self, seconds: float):
+        ms = round(seconds * 1000)
+        total_ms = round(self._player.duration() * 1000)
+
+        if self._seg_preview and ms >= self._seg_preview[1]:
+            self._player.pause()
+            self._seg_preview = None
+            self._btn_play_pause.setChecked(False)
+            self._btn_play_pause.setText("Play")
+
         if not self._dragging:
-            total = self._player.duration()
             self._slider.blockSignals(True)
-            self._slider.setValue(int(seconds))
+            self._slider.setValue(ms)
             self._slider.blockSignals(False)
             self._time_label.setText(
-                f"{_fmt_time(seconds)} / {_fmt_time(total)}"
+                f"{_fmt_time(ms)} / {_fmt_time(total_ms)}"
             )
 
     def _on_duration_changed(self, seconds: float):
-        self._slider.setRange(0, int(seconds))
+        self._slider.setRange(0, round(seconds * 1000))
 
     def _on_slider_value_changed(self, value: int):
-        self._player.seek(value)
+        self._player.seek(value / 1000.0)
+        self._player.play()
+        self._btn_play_pause.setChecked(True)
+        self._btn_play_pause.setText("Pause")
         if self._dragging:
-            total = self._player.duration()
+            total_ms = round(self._player.duration() * 1000)
             self._time_label.setText(
-                f"{_fmt_time(value)} / {_fmt_time(total)}"
+                f"{_fmt_time(value)} / {_fmt_time(total_ms)}"
             )
 
     def _on_slider_pressed(self):
         self._dragging = True
+        self._seg_preview = None  # manual seek exits preview
 
     def _on_slider_released(self):
         self._dragging = False
-        self._player.seek(self._slider.value())
+        self._player.seek(self._slider.value() / 1000.0)
+        self._player.play()
+        self._btn_play_pause.setChecked(True)
+        self._btn_play_pause.setText("Pause")
 
     def _on_player_error(self, message: str):
         self._status.showMessage(f"Error: {message}")
@@ -981,6 +1150,7 @@ class MainWindow(QMainWindow):
         import logger
         menu = QMenu(self)
 
+        # --- Log Level ---
         log_menu = menu.addMenu("Log Level")
         current = logger.current_level()
         for lv in logger.levels():
@@ -1004,11 +1174,13 @@ class MainWindow(QMainWindow):
     def _on_mark_in(self):
         if self._current_video is None:
             return
+        self._seg_preview = None
         pos = self._player.position()
         if pos is not None:
-            self._mark_in_time = pos
-            self._mark_out_time = None  # clear stale out
-            self._slider.set_mark_in_line(pos)
+            pos_ms = round(pos * 1000)
+            self._mark_in_time = pos_ms
+            self._mark_out_time = None
+            self._slider.set_mark_in_line(pos_ms)
             self._slider.set_mark_out_line(None)
             self._update_mark_label()
 
@@ -1019,26 +1191,26 @@ class MainWindow(QMainWindow):
         if pos is None:
             return
 
-        self._mark_out_time = pos
+        pos_ms = round(pos * 1000)
+        self._mark_out_time = pos_ms
         self._update_mark_label()
 
-        _log("ui").debug("mark out at %.1fs", pos)
-        if self._mark_in_time is not None and pos > self._mark_in_time:
+        _log("ui").debug("mark out at %sms", pos_ms)
+        if self._mark_in_time is not None and pos_ms > self._mark_in_time:
             # Pair exists → auto-form segment
-            _log("ui").info("segment formed: %.1fs → %.1fs", self._mark_in_time, pos)
-            self._segments.append((self._mark_in_time, pos))
+            _log("ui").info("segment formed: %dms → %dms", self._mark_in_time, pos_ms)
+            self._segments.append((self._mark_in_time, pos_ms))
             self._mark_in_time = None
             self._mark_out_time = None
             self._slider.set_mark_in_line(None)
             self._update_mark_label()
             self._update_segment_list()
         else:
-            # No valid mark-in yet → show purple mark-out line
-            self._slider.set_mark_out_line(pos)
+            self._slider.set_mark_out_line(pos_ms)
 
     def _update_mark_label(self):
-        inp = _fmt_time(self._mark_in_time) if self._mark_in_time is not None else "--:--"
-        out = _fmt_time(self._mark_out_time) if self._mark_out_time is not None else "--:--"
+        inp = _fmt_time(self._mark_in_time) if self._mark_in_time is not None else "--:--.---"
+        out = _fmt_time(self._mark_out_time) if self._mark_out_time is not None else "--:--.---"
         self._mark_label.setText(f"In: {inp}    Out: {out}")
 
     def _on_remove_segment(self):
@@ -1047,15 +1219,19 @@ class MainWindow(QMainWindow):
         row = self._seg_list.currentRow()
         if 0 <= row < len(self._segments):
             seg = self._segments[row]
-            _log("ui").info("removed segment: %.1fs → %.1fs", seg[0], seg[1])
+            _log("ui").info("removed segment: %dms → %dms", seg[0], seg[1])
             del self._segments[row]
             self._update_segment_list()
 
     def _on_segment_selected(self, row: int):
         self._slider.set_selected(row)
         if 0 <= row < len(self._segments):
-            self._player.seek(self._segments[row][0])
+            seg = self._segments[row]
+            self._seg_preview = seg
+            self._player.seek(seg[0] / 1000.0)
             self._player.play()
+            self._btn_play_pause.setChecked(True)
+            self._btn_play_pause.setText("Pause")
 
     def _update_segment_list(self):
         self._seg_list.clear()
@@ -1090,13 +1266,11 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
 
     def _on_export(self):
-        # Collect all videos that have segments
         to_export = [v for v in self._videos if v.segments]
         if not to_export:
             self._status.showMessage("No segments to export")
             return
 
-        # Choose output root directory
         first_dir = os.path.dirname(to_export[0].file_path)
         out_root = QFileDialog.getExistingDirectory(
             self, "Choose Output Folder", first_dir,
@@ -1104,34 +1278,14 @@ class MainWindow(QMainWindow):
         if not out_root:
             return
 
+        _log("ui").info("export started: %d video(s)", len(to_export))
         self._btn_export.setEnabled(False)
-        total_vids = len(to_export)
-        total_segs = sum(len(v.segments) for v in to_export)
-        done_segs = 0
-        _log("ui").info("export started: %d video(s), %d segment(s)", total_vids, total_segs)
 
-        for vid_idx, vd in enumerate(to_export, 1):
-            base = os.path.splitext(os.path.basename(vd.file_path))[0]
-            vid_out_dir = os.path.join(out_root, base)
-            os.makedirs(vid_out_dir, exist_ok=True)
+        count, status = ExportDialog.run_export(to_export, out_root, self)
 
-            for seg_idx, (start, end) in enumerate(vd.segments, 1):
-                out_path = os.path.join(vid_out_dir, f"{base}_seg{seg_idx}.mp4")
-                duration = end - start
-                self._status.showMessage(
-                    f"[Video {vid_idx}/{total_vids}] "
-                    f"[Segment {seg_idx}/{len(vd.segments)}] "
-                    f"Exporting..."
-                )
-                success, msg = cut_video(vd.file_path, start, duration, out_path)
-                if not success:
-                    self._status.showMessage(msg)
-                    self._btn_export.setEnabled(True)
-                    return
-                done_segs += 1
-
-        _log("ui").info("export done: %d segment(s)", done_segs)
-        self._status.showMessage(
-            f"Done: {done_segs} segment(s) from {total_vids} video(s) exported"
-        )
         self._btn_export.setEnabled(True)
+        if status == "Cancelled":
+            self._status.showMessage("Export cancelled — exported files deleted")
+        else:
+            _log("ui").info("export done: %d segment(s)", count)
+            self._status.showMessage(f"Done: {count} segment(s) exported")
