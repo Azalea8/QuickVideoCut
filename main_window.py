@@ -5,6 +5,7 @@ from time import time
 from PyQt6.QtCore import Qt, pyqtSignal, QThread
 from PyQt6.QtGui import QColor, QPainter
 from PyQt6.QtWidgets import (
+    QComboBox,
     QDialog,
     QFileDialog,
     QHBoxLayout,
@@ -20,7 +21,9 @@ from PyQt6.QtWidgets import (
     QSplitter,
     QStatusBar,
     QStyle,
+    QStyleOptionComboBox,
     QStyleOptionSlider,
+    QStyledItemDelegate,
     QVBoxLayout,
     QWidget,
 )
@@ -158,6 +161,17 @@ class VideoListItem(QWidget):
         if event.button() == Qt.MouseButton.LeftButton:
             self.clicked.emit()
         super().mousePressEvent(event)
+
+
+class _ShortTextDelegate(QStyledItemDelegate):
+    """Delegate that shows short text (UserRole+1) in the combo display,
+    while the full detail text appears in the dropdown."""
+
+    def paint(self, painter, option, index):
+        short = index.data(Qt.ItemDataRole.UserRole + 1)
+        if short and isinstance(option, QStyleOptionComboBox):
+            option.currentText = short
+        super().paint(painter, option, index)
 
 
 class VideoListPanel(QWidget):
@@ -897,6 +911,13 @@ class MainWindow(QMainWindow):
 
         ctrl_row.addStretch()
 
+        self._audio_combo = QComboBox()
+        self._audio_combo.setVisible(False)
+        self._audio_combo.setToolTip("Audio track")
+        self._audio_combo.setMinimumWidth(160)
+        self._audio_combo.setItemDelegate(_ShortTextDelegate(self._audio_combo))
+        ctrl_row.addWidget(self._audio_combo)
+
         self._btn_settings = QPushButton("Settings")
         self._btn_settings.setToolTip("Settings")
         self._btn_settings.clicked.connect(self._on_settings)
@@ -949,6 +970,7 @@ class MainWindow(QMainWindow):
         self._player.position_changed.connect(self._on_position_changed)
         self._player.duration_changed.connect(self._on_duration_changed)
         self._player.loaded.connect(self._on_loaded)
+        self._player.tracks_loaded.connect(self._on_tracks_loaded)
         self._player.error_occurred.connect(self._on_player_error)
 
         # --- slider signals ---
@@ -959,6 +981,7 @@ class MainWindow(QMainWindow):
         # --- control signals ---
         self._btn_add_video.clicked.connect(self._on_add_videos)
         self._btn_play_pause.clicked.connect(self._on_play_pause)
+        self._audio_combo.currentIndexChanged.connect(self._on_audio_track_changed)
         self._btn_mark_in.clicked.connect(self._on_mark_in)
         self._btn_mark_out.clicked.connect(self._on_mark_out)
         self._btn_remove_seg.clicked.connect(self._on_remove_segment)
@@ -1062,6 +1085,8 @@ class MainWindow(QMainWindow):
 
         self._current_video_index = index
         self._seg_preview = None
+        self._audio_combo.clear()
+        self._audio_combo.setVisible(False)
         vd = self._videos[index]
 
         # Button synced before load (load auto-plays)
@@ -1107,6 +1132,35 @@ class MainWindow(QMainWindow):
     def _on_loaded(self):
         self._btn_play_pause.setChecked(True)
         self._btn_play_pause.setText("Pause")
+
+    def _on_tracks_loaded(self):
+        tracks = self._player.audio_tracks()
+        self._audio_combo.blockSignals(True)
+        self._audio_combo.clear()
+        for t in tracks:
+            short = f"Track {t['id']}"
+            label = t["lang"] or t["title"]
+            if label:
+                short += f" · {label}"
+            detail = short
+            if t["codec"]:
+                detail += f" · {t['codec'].upper()}"
+            if t["samplerate"]:
+                sr = t["samplerate"]
+                detail += f" · {sr // 1000}kHz" if isinstance(sr, int) and sr >= 1000 else f" · {sr}Hz"
+            self._audio_combo.addItem(detail, t["id"])
+            self._audio_combo.setItemData(self._audio_combo.count() - 1, short, Qt.ItemDataRole.UserRole + 1)
+        self._audio_combo.setVisible(len(tracks) > 1)
+        if tracks:
+            self._audio_combo.setCurrentIndex(0)
+        self._audio_combo.blockSignals(False)
+
+    def _on_audio_track_changed(self, index: int):
+        if index < 0:
+            return
+        aid = self._audio_combo.itemData(index)
+        if aid is not None:
+            self._player.set_audio_track(aid)
 
     def _on_video_context_menu(self, pos):
         from PyQt6.QtWidgets import QMenu

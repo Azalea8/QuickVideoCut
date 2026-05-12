@@ -12,6 +12,7 @@ class VideoPlayer(QObject):
     position_changed = pyqtSignal(float)  # seconds
     duration_changed = pyqtSignal(float)  # seconds
     loaded = pyqtSignal()                 # media ready to play
+    tracks_loaded = pyqtSignal()          # audio tracks available
     error_occurred = pyqtSignal(str)      # error message
 
     def __init__(self, container: QWidget):
@@ -44,6 +45,7 @@ class VideoPlayer(QObject):
         def _on_file_loaded(event):
             self._log.debug("file loaded")
             self.loaded.emit()
+            self.tracks_loaded.emit()
 
     def _on_mpv_log(self, loglevel, component, message):
         if loglevel in ("error", "fatal"):
@@ -93,3 +95,25 @@ class VideoPlayer(QObject):
     def close(self):
         self._timer.stop()
         self._player.terminate()
+
+    def audio_tracks(self) -> list[dict]:
+        """Return list of audio tracks with keys: id, title, lang, codec, channels, samplerate."""
+        try:
+            tracks = self._player.track_list
+        except Exception:
+            return []
+        result = []
+        for t in tracks:
+            if t.get("type") == "audio":
+                result.append({
+                    "id": t.get("id"),
+                    "title": t.get("title", ""),
+                    "lang": t.get("lang", ""),
+                    "codec": t.get("codec", ""),
+                    "channels": t.get("audio-channels", ""),
+                    "samplerate": t.get("audio-samplerate", ""),
+                })
+        return result
+
+    def set_audio_track(self, aid: int):
+        self._player.aid = aid
