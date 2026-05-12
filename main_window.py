@@ -5,6 +5,7 @@ from time import time
 from PyQt6.QtCore import Qt, pyqtSignal, QThread
 from PyQt6.QtGui import QColor, QPainter
 from PyQt6.QtWidgets import (
+    QApplication,
     QComboBox,
     QDialog,
     QFileDialog,
@@ -1010,10 +1011,12 @@ class MainWindow(QMainWindow):
             self._add_video_paths(paths)
 
     def _add_video_paths(self, paths: list[str]):
-        for path in paths:
+        for i, path in enumerate(paths):
             vd = VideoData(file_path=path)
             self._videos.append(vd)
             self._video_panel.add_video(path)
+            if i % 5 == 4:
+                QApplication.processEvents()
 
         if self._current_video_index == -1 and self._videos:
             self._switch_to_video(0)

@@ -64,6 +64,8 @@ class VideoPlayer(QObject):
                 self.duration_changed.emit(dur)
         except mpv.ShutdownError:
             self._timer.stop()
+        except Exception:
+            pass
 
     # --- public API ---
 
