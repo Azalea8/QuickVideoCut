@@ -998,14 +998,15 @@ class MainWindow(QMainWindow):
     # Video list management
     # ------------------------------------------------------------------
 
-    _VIDEO_EXTS = {".mp4", ".mkv", ".avi", ".mov", ".wmv", ".flv", ".webm"}
+    _VIDEO_EXTS = {".mp4", ".mkv", ".avi", ".mov", ".wmv", ".flv", ".webm",
+                   ".m3u8", ".m3u", ".ts", ".m2ts", ".mts"}
 
     def _on_add_videos(self):
         paths, _ = QFileDialog.getOpenFileNames(
             self,
             "Add Videos",
             "",
-            "Videos (*.mp4 *.mkv *.avi *.mov *.wmv *.flv *.webm);;All Files (*.*)",
+            "Videos (*.mp4 *.mkv *.avi *.mov *.wmv *.flv *.webm *.m3u8 *.m3u *.ts *.m2ts *.mts);;All Files (*.*)",
         )
         if paths:
             self._add_video_paths(paths)
