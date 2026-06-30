@@ -31,6 +31,7 @@ def cut_video(input_path: str, start_sec: float, duration_sec: float,
         "-c", "copy",
         "-movflags", "+faststart",
         "-avoid_negative_ts", "make_zero",
+        "-ignore_editlist", "1",
         "-y",
         output_path,
     ]
